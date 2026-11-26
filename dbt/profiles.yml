@@ -1,0 +1,14 @@
+# Credentials come from environment variables (set in .env, passed into the containers).
+nyc_taxi:
+  target: dev
+  outputs:
+    dev:
+      type: clickhouse
+      driver: http
+      host: "{{ env_var('CLICKHOUSE_HOST', 'clickhouse') }}"
+      port: 8123
+      user: "{{ env_var('CLICKHOUSE_USER') }}"
+      password: "{{ env_var('CLICKHOUSE_PASSWORD') }}"
+      schema: analytics      # in ClickHouse a "schema" is a database
+      secure: false
+      threads: 4

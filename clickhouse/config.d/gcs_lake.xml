@@ -1,0 +1,14 @@
+<!--
+  Named collection "gcs_lake": lets ClickHouse read our GCS bucket through the
+  S3-compatible API without putting credentials into SQL. Values come from env vars.
+  Usage:  SELECT * FROM s3(gcs_lake, filename = 'curated/.../*.parquet', format = 'Parquet')
+-->
+<clickhouse>
+    <named_collections>
+        <gcs_lake>
+            <url from_env="GCS_LAKE_URL"/>
+            <access_key_id from_env="GCS_HMAC_KEY"/>
+            <secret_access_key from_env="GCS_HMAC_SECRET"/>
+        </gcs_lake>
+    </named_collections>
+</clickhouse>

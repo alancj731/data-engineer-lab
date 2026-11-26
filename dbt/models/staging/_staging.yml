@@ -1,0 +1,14 @@
+version: 2
+
+models:
+  - name: stg_taxi_zones
+    columns:
+      - name: location_id
+        data_tests: [unique, not_null]
+  - name: stg_yellow_trips
+    columns:
+      - name: payment_method
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['Credit card', 'Cash', 'No charge', 'Dispute', 'Other']

@@ -1,0 +1,23 @@
+version: 2
+
+models:
+  - name: dim_zones
+    description: NYC taxi zones (from the TLC lookup seed)
+    columns:
+      - name: location_id
+        data_tests: [unique, not_null]
+  - name: fct_daily_zone_trips
+    description: Daily trips, revenue and averages per pickup zone
+    columns:
+      - name: pickup_date
+        data_tests: [not_null]
+      - name: pu_location_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_zones')
+                field: location_id
+      - name: trips
+        data_tests: [not_null]
+  - name: agg_hourly_demand
+    description: Average hourly demand by weekday

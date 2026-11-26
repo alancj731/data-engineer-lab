@@ -1,0 +1,13 @@
+<!--
+  Extra rights for the "analytics" user (created by the image from CLICKHOUSE_USER):
+  allow it to use named collections such as "gcs_lake".
+  If you rename the user in .env, rename the tag below too.
+-->
+<clickhouse>
+    <users>
+        <analytics>
+            <named_collection_control>1</named_collection_control>
+            <show_named_collections>1</show_named_collections>
+        </analytics>
+    </users>
+</clickhouse>
