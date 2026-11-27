@@ -216,23 +216,14 @@ Open http://localhost:5555. You should see `celery@worker-1` and `celery@worker-
 - `CronDataIntervalTimetable`: one run = one month
 - `outlets=[RAW_TRIPS]`: finishing this task "updates" an Asset
 
-The DAG has `catchup=False` and no `end_date`, so it only runs the months you ask for. A paused
-DAG never starts any runs, even manual ones (they stay "queued" forever), so you have to unpause it:
+Run it:
 
-1. Unpause `dbt_transform` first. Asset events don't queue a run for a paused DAG, so
-   if it's still paused when the ingest finishes, the Asset trigger is lost.
-2. In the UI, click `nyc_taxi_ingest` → **Trigger**, and set the param `month` = `2024-01`
-   (leave the logical date at its default; the `month` param decides which data is loaded).
-3. Unpause `nyc_taxi_ingest`. Your run starts within a few seconds.
+1. Unpause `dbt_transform` (so the ingest can trigger it later through the Asset).
+2. In the UI, click `nyc_taxi_ingest` → **Trigger**, and set the param `month` = `2024-01`.
+3. Unpause `nyc_taxi_ingest`. Your run starts within a few seconds. (The scheduler also adds a run for
+   the latest month, which TLC hasn't published yet; mark it failed.)
 4. Watch the **Grid** view. Click each task → **Logs**.
 5. In the `spark_transform` log, find "Raw rows" and "Clean rows". How many rows did cleaning drop?
-   (For 2024-01: 2,964,624 → 2,859,365, so 105,259 rows, about 3.6%.)
-
-> **Expect one extra run.** When you unpause, the scheduler also creates a `scheduled__…` run for the
-> **latest completed month** (e.g. today's month minus one). TLC publishes data about 2 months late, so
-> `upload_raw_to_gcs` fails with a 403/404. Mark that run as failed in the Grid view and ignore it. The
-> same thing happens on the 1st of every month while the DAG is unpaused, so pause it when you're
-> not using it (or set `schedule=None` if you only ever load months by hand).
 
 Check each layer yourself:
 
@@ -245,43 +236,29 @@ docker compose exec clickhouse clickhouse-client --user analytics --password 'YO
   --query "SELECT source_month, count(), round(sum(total_amount)) FROM raw.yellow_trips GROUP BY 1"
 ```
 
-✅ ClickHouse shows 2,859,365 rows for `2024-01` (equal to "Clean rows"). The `dbt_transform` DAG was
-triggered by the Asset (it may fail until Phase 6, which is fine). If it didn't start, it was paused:
-unpause it and trigger it once by hand.
-
-**Where the files are:** `raw/` holds the TLC file exactly as downloaded. `curated/` holds Spark's
-cleaned output: renamed and typed columns, bad rows dropped, plus `trip_duration_min` and
-`source_month`. ClickHouse loads only from `curated/`. Keeping `raw/` lets you re-run Spark with new
-rules without downloading again.
+✅ ClickHouse shows about 2.9M rows for `2024-01`. The `dbt_transform` DAG was triggered by the Asset
+(it may fail until Phase 6, which is fine).
 
 **Experiments (this is where you learn):**
 - Trigger `2024-01` again. The row count stays the same. Why? (Look at `DROP PARTITION`.) That is idempotency.
 - Break something on purpose, e.g. `month` = `2030-01`. Watch the retries and the failure, then read the log.
 - Run a Spark job by hand:
   `docker compose exec airflow-worker-2 bash -c 'spark-submit /opt/airflow/spark/transform_trips.py --month 2024-01 --bucket $GCS_BUCKET'`
-  Don't do this while Airflow is running `spark_transform` for the same month. Both jobs overwrite the
-  same `curated/` folder at once, leaving duplicate part files (Clean rows > Raw rows) or a failed task.
 
 ---
 
-## Phase 5 — Backfill the rest of the months (20 min)
+## Phase 5 — Backfill the other months (20 min)
 
-Because `catchup=False`, Airflow doesn't create past runs by itself. Ask for them with a **backfill**:
-one run per month in a date range, using each run's data interval (no `month` param needed).
+Create one run per month for Feb–Jun 2024. `max_active_runs=1` runs them one at a time.
 
 ```bash
 docker compose exec airflow-scheduler airflow backfill create --dag-id nyc_taxi_ingest \
   --from-date 2024-02-01 --to-date 2024-06-01
 ```
 
-(Or in the UI: **Trigger** → **Backfill**.) That creates runs for Feb–Jun 2024, and
-`max_active_runs=1` runs them one at a time. The simpler alternative is to trigger the DAG 5 times
-with `month` = `2024-02` … `2024-06`.
-
-> **Why not `catchup=True`?** It backfills automatically from `start_date` when you unpause, and keeps
-> going until `end_date`. With no `end_date` that means every month up to today, most of which you don't
-> want. And with an `end_date` in the past, a manual trigger gets today's logical date, which is after
-> `end_date`, so Airflow creates **no tasks** and marks the run "success" in 0.05s.
+Or in the UI (with the timezone set to UTC in the user menu): `nyc_taxi_ingest` → **Trigger** →
+**Backfill**, From `Feb 01, 2024`, To `Jun 01, 2024`, leave `month` empty. It should say
+"5 runs will be triggered".
 
 Watch in Flower: `spark_transform` only ever runs on worker-2, and the other tasks spread across both workers.
 
@@ -352,9 +329,9 @@ On Windows:
 
 Your laptop proved it works. Now run the same `docker compose` on Compute Engine.
 
-> The *always-free* `e2-micro` (1 GB RAM) is far too small. Use trial credit on an `e2-standard-4`
-> (4 vCPU / 16 GB, about $0.13/hour). **Stop the VM when you're not using it.** A stopped VM costs only its disk
-> (about $2/month for 50 GB).
+> The *always-free* `e2-micro` (1 GB RAM) is far too small. Use trial credit on an `e2-highmem-4`
+> (4 vCPU / 32 GB, about $0.18/hour). **Stop the VM when you're not using it.** A stopped VM costs only its disk
+> (about $13/month for 128 GB).
 
 ```bash
 gcloud services enable compute.googleapis.com
@@ -362,9 +339,9 @@ gcloud services enable compute.googleapis.com
 
 ```bash
 gcloud compute instances create airflow-vm \
-  --zone=us-central1-a --machine-type=e2-standard-4 \
+  --zone=us-central1-a --machine-type=e2-highmem-4 \
   --image-family=debian-13 --image-project=debian-cloud \
-  --boot-disk-size=50GB
+  --boot-disk-size=128GB
 ```
 
 ```bash
@@ -419,7 +396,7 @@ gcloud compute instances start airflow-vm --zone=us-central1-a
 
 ## Phase 9 — Level up (pick any)
 
-- **Extend the data:** backfill 2025 months (Phase 5 command with new dates), or add green taxis as a second DAG.
+- **Extend the data:** backfill 2025 months (Phase 5 with new dates), or add green taxis as a second DAG.
 - **Sensors:** add an `HttpSensor` that waits until the month's file exists before downloading.
 - **Alerts:** an `on_failure_callback` that posts to a Discord/Slack webhook.
 - **Incremental dbt:** make a `fct_trips` model `materialized='incremental'` partitioned by month.
@@ -436,11 +413,6 @@ gcloud compute instances start airflow-vm --zone=us-central1-a
 |---|---|
 | DAG doesn't appear | `docker compose logs airflow-dag-processor`, or UI → **Import errors** |
 | Task stuck in "queued" | No worker on that queue: `docker compose ps`, check Flower |
-| Run stuck in "queued", no task ever starts | The DAG is paused. Unpause it (toggle left of ▶) |
-| Run "success" in < 1s with no tasks | Logical date is after the DAG's `end_date` (or before `start_date`); no tasks are created |
-| Spark `NumberFormatException: For input string: "64m"` | Hadoop 3.5 (in PySpark 4.x) ships `fs.gs.*` defaults like `64m` that Google's gcs-connector can't parse. `build_spark()` in `spark/transform_trips.py` overrides them with byte values and sets `fs.gs.auth.type` |
-| "Clean rows" > "Raw rows" | Two Spark jobs wrote the same month at once (e.g. a manual `spark-submit` during a retry). Re-run the month alone |
-| `upload_raw_to_gcs` 403/404 for a recent month | TLC hasn't published it yet (≈2-month lag). Mark the run failed |
 | `Permission denied` in `logs/` | `AIRFLOW_UID` in `.env` must equal `id -u`; then `docker compose up airflow-init` |
 | Spark `403` / `401` on gs:// | The service account lacks `storage.objectAdmin` on the bucket, or `keys/gcp-sa.json` is missing |
 | ClickHouse `Access Denied` / `403` reading s3 | Wrong `GCS_HMAC_KEY/SECRET` in `.env`; recreate the container: `docker compose up -d clickhouse` |
