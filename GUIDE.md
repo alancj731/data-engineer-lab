@@ -377,7 +377,7 @@ For Power BI against the VM, either keep that tunnel open on the Windows machine
 for port 8123 that allows **only your IP**:
 
 ```bash
-gcloud compute firewall-rules create allow-clickhouse-myip --allow=tcp:8123 --source-ranges=$(curl -s ifconfig.me)/32
+gcloud compute firewall-rules create allow-clickhouse-myip --allow=tcp:8123 --source-ranges=$(curl -4 -s ifconfig.me)/32
 ```
 
 Stop and start the VM:
