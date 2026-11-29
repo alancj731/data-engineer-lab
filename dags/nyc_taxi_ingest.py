@@ -1,8 +1,11 @@
 """
 DAG 1 — nyc_taxi_ingest (runs monthly, one run per month of data)
 
-    resolve_month -> upload_raw_to_gcs -> spark_transform -> load_to_clickhouse
-                                          (queue: spark)     (emits Asset)
+    resolve_month -> wait_for_tlc_file -> upload_raw_to_gcs -> spark_transform -> load_to_clickhouse
+                     (HttpSensor)                             (queue: spark)     (emits Asset)
+
+wait_for_tlc_file polls the NYC TLC site until the month's parquet file is published
+(TLC releases data ~2 months late), so early runs wait instead of failing.
 
 When load_to_clickhouse succeeds it updates the RAW_TRIPS asset, which triggers
 DAG 2 (dbt_transform). Every task is idempotent: re-running a month overwrites it.
@@ -14,6 +17,7 @@ from pathlib import Path
 
 import pendulum
 import requests
+from airflow.providers.http.sensors.http import HttpSensor
 from airflow.sdk import Asset, Param, dag, get_current_context, task
 from airflow.timetables.interval import CronDataIntervalTimetable
 
@@ -112,8 +116,26 @@ def nyc_taxi_ingest():
         return rows
 
     month = resolve_month()
+
+    # Wait until TLC has published this month's file (connection: AIRFLOW_CONN_TLC_HTTP).
+    wait_for_tlc_file = HttpSensor(
+        task_id="wait_for_tlc_file",
+        http_conn_id="tlc_http",
+        method="HEAD",  # only check the file exists; don't download it
+        endpoint="trip-data/yellow_tripdata_{{ ti.xcom_pull(task_ids='resolve_month') }}.parquet",
+        response_check=lambda response: response.status_code == 200,
+        # CloudFront returns 403 (sometimes 404) for a file that isn't published yet:
+        # treat it as "not ready, poke again" instead of failing the task.
+        response_error_codes_allowlist=["403", "404"],
+        mode="reschedule",  # free the worker slot between pokes
+        poke_interval=60 * 60,  # check hourly
+        timeout=60 * 60 * 24 * 3,  # give up after 3 days
+        retries=0,  # a sensor timeout is final; retries would only repeat the wait
+    )
+
     uploaded = upload_raw_to_gcs(month)
     transformed = spark_transform(month)
+    month >> wait_for_tlc_file >> uploaded
     uploaded >> transformed >> load_to_clickhouse(month)
 
 

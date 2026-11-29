@@ -29,6 +29,7 @@ x-airflow-common:
     # --- Airflow Connections defined as env vars (AIRFLOW_CONN_<CONN_ID>) ---
     AIRFLOW_CONN_GOOGLE_CLOUD_DEFAULT: '{"conn_type": "google_cloud_platform", "extra": {"key_path": "/opt/airflow/keys/gcp-sa.json", "project": "${GCP_PROJECT_ID}"}}'
     AIRFLOW_CONN_CLICKHOUSE_DEFAULT: '{"conn_type": "generic", "host": "clickhouse", "port": 8123, "login": "${CLICKHOUSE_USER}", "password": "${CLICKHOUSE_PASSWORD}"}'
+    AIRFLOW_CONN_TLC_HTTP: '{"conn_type": "http", "host": "https://d37ci6vzurychx.cloudfront.net"}'
     GOOGLE_APPLICATION_CREDENTIALS: /opt/airflow/keys/gcp-sa.json
   volumes:
     - ./dags:/opt/airflow/dags

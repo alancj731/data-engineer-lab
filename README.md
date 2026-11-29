@@ -39,10 +39,12 @@ Power BI dashboards
 Each run processes one calendar month:
 
 1. **`resolve_month`**: picks the month from the run's data interval, or from a `month` param on manual runs.
-2. **`upload_raw_to_gcs`**: downloads the month's parquet file from NYC TLC into the GCS `raw/` zone.
-3. **`spark_transform`**: runs [`spark/transform_trips.py`](spark/transform_trips.py) with `spark-submit`
+2. **`wait_for_tlc_file`** (`HttpSensor`): sends a `HEAD` request every hour until NYC TLC has published
+   the month's file (TLC releases data about 2 months late). It runs in `reschedule` mode, so it doesn't hold a worker slot while it waits.
+3. **`upload_raw_to_gcs`**: downloads the month's parquet file from NYC TLC into the GCS `raw/` zone.
+4. **`spark_transform`**: runs [`spark/transform_trips.py`](spark/transform_trips.py) with `spark-submit`
    on the `spark` queue (worker-2 only). The script cleans and validates the trips and writes them to `curated/`.
-4. **`load_to_clickhouse`**: drops that month's partition in `raw.yellow_trips`, then reloads it from
+5. **`load_to_clickhouse`**: drops that month's partition in `raw.yellow_trips`, then reloads it from
    the curated parquet. When it finishes, it updates an Airflow **Asset**.
 
 Every task is idempotent, so re-running a month overwrites it cleanly.
