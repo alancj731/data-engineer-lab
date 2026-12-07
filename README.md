@@ -98,7 +98,20 @@ clickhouse/           ClickHouse config (GCS named collection + user rights)
 config/               airflow.cfg
 keys/                 GCP service-account key (gitignored)
 GUIDE.md              step-by-step build guide
+.github/workflows/    CI/CD: check + deploy to the GCP VM on every push to dev
 ```
+
+## CI/CD
+
+Every push to `dev` runs [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml):
+
+1. **`ci`**: compiles the DAGs and the Spark job, then runs `dbt parse`. If either fails, nothing is deployed.
+2. **`deploy`**: logs in to GCP with **Workload Identity Federation**. GitHub's short-lived OIDC token is
+   exchanged for the `github-deployer` service account, so no GCP key is stored in GitHub. It then SSHes to
+   `airflow-vm` and runs `git pull --ff-only` and `docker compose up -d --build`, and lists any DAG import errors.
+
+If the VM is stopped, the deploy step is skipped with a warning. Start the VM, then use
+**Actions → CI/CD → Run workflow** to deploy.
 
 ## Quick start
 

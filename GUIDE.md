@@ -403,7 +403,8 @@ gcloud compute instances start airflow-vm --zone=us-central1-a
 - **Cosmos:** use `astronomer-cosmos` to show every dbt model as its own Airflow task.
 - **Spark cluster:** replace `local[2]` with a `spark-master` + `spark-worker` in Compose.
 - **No key files on the VM:** attach the service account to the VM and use its built-in credentials.
-- **CI:** a GitHub Action that runs `python -m py_compile dags/*.py` and `dbt parse` on every push.
+- **CI/CD:** ✅ done. [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) runs `py_compile` and
+  `dbt parse` on every push to `dev`, then deploys to the VM (see README "CI/CD").
 
 ---
 

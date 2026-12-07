@@ -1,0 +1,93 @@
+# CI/CD: every push to `dev` is checked, then deployed to the GCP VM.
+#
+#   job ci     : compile the DAGs and Spark job, parse the dbt project
+#   job deploy : log in to GCP with Workload Identity Federation (no stored keys),
+#                SSH to airflow-vm, git pull, docker compose up
+#
+# One-time setup (already done): WIF pool "github" + provider "data-engineer-lab"
+# (trusts only this repo's dev branch), service account "github-deployer", and the
+# repo variables GCP_WIF_PROVIDER and GCP_DEPLOY_SA.
+name: CI/CD
+
+on:
+  push:
+    branches: [dev]
+  workflow_dispatch:        # "Run workflow" button: re-deploy by hand (e.g. after starting the VM)
+
+concurrency:
+  group: deploy-vm
+  cancel-in-progress: true  # a newer push replaces an older deploy that's still running
+
+env:
+  GCP_PROJECT: project-3abdf884-77b4-4131-87a
+  VM_NAME: airflow-vm
+  VM_ZONE: us-central1-a
+  VM_USER: jian
+  VM_REPO_DIR: ~/repos/data-engineer-lab
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Compile DAGs and Spark job
+        run: python -m py_compile dags/*.py spark/*.py
+
+      - name: Install dbt (same version as the Docker image)
+        run: pip install "dbt-clickhouse==1.10.3"
+
+      - name: dbt parse
+        working-directory: dbt
+        env:
+          # profiles.yml reads these; parse never connects to ClickHouse
+          CLICKHOUSE_USER: ci
+          CLICKHOUSE_PASSWORD: ci
+        run: dbt parse --profiles-dir .
+
+  deploy:
+    needs: ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write       # lets this job request a GitHub OIDC token for GCP
+    steps:
+      - name: Authenticate to GCP (Workload Identity Federation)
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+
+      - uses: google-github-actions/setup-gcloud@v3
+
+      - name: Check the VM is running
+        id: vm
+        run: |
+          status=$(gcloud compute instances describe "$VM_NAME" --zone="$VM_ZONE" \
+                   --project="$GCP_PROJECT" --format='value(status)')
+          echo "VM status: $status"
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          if [ "$status" != "RUNNING" ]; then
+            echo "::warning::$VM_NAME is $status, not deploying. Start the VM, then re-run this workflow."
+          fi
+
+      - name: Deploy to the VM
+        if: steps.vm.outputs.status == 'RUNNING'
+        run: |
+          gcloud compute ssh "$VM_USER@$VM_NAME" --zone="$VM_ZONE" --project="$GCP_PROJECT" \
+            --quiet --strict-host-key-checking=no --ssh-key-expire-after=30m \
+            --command="bash -s" <<EOF
+          set -euo pipefail
+          cd $VM_REPO_DIR
+          git pull --ff-only
+          echo "Deployed commit: \$(git log --oneline -1)"
+          docker compose up -d --build
+          docker compose ps
+          docker compose exec -T airflow-scheduler airflow dags list-import-errors -o plain
+          EOF
