@@ -4,8 +4,9 @@ DAG 1 — nyc_taxi_ingest (runs monthly, one run per month of data)
     resolve_month -> wait_for_tlc_file -> upload_raw_to_gcs -> spark_transform -> load_to_clickhouse
                      (HttpSensor)                             (queue: spark)     (emits Asset)
 
-wait_for_tlc_file polls the NYC TLC site until the month's parquet file is published
-(TLC releases data ~2 months late), so early runs wait instead of failing.
+TLC releases data ~2 months late, so scheduled runs process the month 2 months before
+their data interval (backfills and manual runs process their own month).
+wait_for_tlc_file then checks the file is really published before downloading it.
 
 When load_to_clickhouse succeeds it updates the RAW_TRIPS asset, which triggers
 DAG 2 (dbt_transform). Every task is idempotent: re-running a month overwrites it.
@@ -27,6 +28,17 @@ SQL_DIR = Path(__file__).parent / "sql"
 
 RAW_TRIPS = Asset(name="clickhouse_raw_yellow_trips", uri="clickhouse://clickhouse/raw/yellow_trips")
 
+# NYC TLC publishes each month's file about 2 months late. Scheduled runs therefore
+# process the month this many months before their data interval (the 2026-12-01 run
+# loads 2026-09), so the file is already out when the run starts.
+TLC_PUBLISH_LAG_MONTHS = 2
+
+
+def months_before(year: int, month: int, lag: int) -> str:
+    """Return the YYYY-MM that is `lag` months before year-month."""
+    index = year * 12 + (month - 1) - lag
+    return f"{index // 12:04d}-{index % 12 + 1:02d}"
+
 
 @dag(
     dag_id="nyc_taxi_ingest",
@@ -35,7 +47,7 @@ RAW_TRIPS = Asset(name="clickhouse_raw_yellow_trips", uri="clickhouse://clickhou
     schedule=CronDataIntervalTimetable("0 0 1 * *", timezone="UTC"),
     start_date=pendulum.datetime(2024, 1, 1, tz="UTC"),
     # end_date=pendulum.datetime(2024, 6, 1, tz="UTC"),
-    catchup=False,          # create runs for every past month (Jan..Jun 2024)
+    catchup=False,          # don't create runs for past months; load them with a backfill
     max_active_runs=1,     # process one month at a time (easy on RAM)
     default_args={"retries": 2, "retry_delay": pendulum.duration(minutes=2)},
     params={
@@ -48,13 +60,22 @@ def nyc_taxi_ingest():
 
     @task
     def resolve_month() -> str:
-        """Which month does this run process? Param override, else the data interval."""
+        """Which month does this run process?
+
+        1. The 'month' param, if set.
+        2. Scheduled runs: the data interval's month minus TLC_PUBLISH_LAG_MONTHS
+           (the latest month TLC has already published).
+        3. Backfill / manual runs: the data interval's month itself.
+        """
         ctx = get_current_context()
         if ctx["params"].get("month"):
             return ctx["params"]["month"]
         start = ctx.get("data_interval_start")
         if start is None:
             raise ValueError("Manual run without a logical date: set the 'month' param, e.g. 2024-01")
+        run_type = ctx["dag_run"].run_type
+        if getattr(run_type, "value", run_type) == "scheduled":
+            return months_before(start.year, start.month, TLC_PUBLISH_LAG_MONTHS)
         return start.strftime("%Y-%m")
 
     @task

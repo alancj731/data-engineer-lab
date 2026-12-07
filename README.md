@@ -38,7 +38,10 @@ Power BI dashboards
 
 Each run processes one calendar month:
 
-1. **`resolve_month`**: picks the month from the run's data interval, or from a `month` param on manual runs.
+1. **`resolve_month`**: picks the month to process:
+   - the `month` param, if set;
+   - for **scheduled** runs, the month 2 months before the data interval, because TLC publishes about 2 months late (the 1 December run loads September);
+   - for **backfill and manual** runs, the data interval's own month.
 2. **`wait_for_tlc_file`** (`HttpSensor`): sends a `HEAD` request every hour until NYC TLC has published
    the month's file (TLC releases data about 2 months late). It runs in `reschedule` mode, so it doesn't hold a worker slot while it waits.
 3. **`upload_raw_to_gcs`**: downloads the month's parquet file from NYC TLC into the GCS `raw/` zone.
