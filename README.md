@@ -98,8 +98,11 @@ clickhouse/           ClickHouse config (GCS named collection + user rights)
 config/               airflow.cfg
 keys/                 GCP service-account key (gitignored)
 GUIDE.md              step-by-step build guide
+docs/cheatsheets/     dbt and Airflow DAG quick references for this project
 .github/workflows/    CI/CD: check + deploy to the GCP VM on every push to dev
 ```
+
+**Cheatsheets:** [dbt](docs/cheatsheets/dbt.md) · [Airflow DAGs](docs/cheatsheets/airflow-dags.md)
 
 ## CI/CD
 
